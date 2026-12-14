@@ -1,5 +1,6 @@
 """Load PDF documents and split them into chunks for ingestion."""
 
+from collections.abc import Iterator
 from pathlib import Path
 
 from langchain_core.documents import Document
@@ -9,8 +10,8 @@ from langchain_text_splitters import RecursiveCharacterTextSplitter
 from config import CHUNK_OVERLAP, CHUNK_SIZE, DOCUMENTS_DIR, DOCUMENTS_FILES
 
 
-def load_documents() -> list[Document]:
-    """Load all PDF files from the configured documents directory."""
+def _configured_pdf_files() -> list[Path]:
+    """Validate the configured corpus and return its PDF paths."""
     if not DOCUMENTS_DIR.exists():
         raise FileNotFoundError(f"Documents directory does not exist: {DOCUMENTS_DIR}")
     if not DOCUMENTS_DIR.is_dir():
@@ -33,26 +34,29 @@ def load_documents() -> list[Document]:
             "Configured PDF documents were not found in "
             f"{DOCUMENTS_DIR}: {', '.join(missing_files)}"
         )
-    pdf_files = [available_files[name] for name in sorted(filenames)]
+    return [available_files[name] for name in sorted(filenames)]
 
-    documents: list[Document] = []
+
+def load_documents() -> Iterator[Document]:
+    """Yield PDF pages one at a time from the configured documents directory."""
+    pdf_files = _configured_pdf_files()
+    found_text = False
     for pdf_file in pdf_files:
         try:
-            loaded_documents = PyMuPDF4LLMLoader(file_path=str(pdf_file)).load()
+            loaded_documents = PyMuPDF4LLMLoader(file_path=str(pdf_file)).lazy_load()
+            for document in loaded_documents:
+                if not document.page_content.strip():
+                    continue
+                found_text = True
+                document.metadata["source"] = pdf_file.name
+                yield document
         except Exception as error:
             raise RuntimeError(
                 f"Could not read PDF document: {pdf_file.name}"
             ) from error
-        for document in loaded_documents:
-            if not document.page_content.strip():
-                continue
-            document.metadata["source"] = pdf_file.name
-            documents.append(document)
 
-    if not documents:
+    if not found_text:
         raise ValueError(f"No readable text was found in PDFs under {DOCUMENTS_DIR}")
-
-    return documents
 
 
 def split_documents(documents: list[Document]) -> list[Document]:
@@ -64,6 +68,7 @@ def split_documents(documents: list[Document]) -> list[Document]:
     return text_splitter.split_documents(documents)
 
 
-def ingest_documents() -> list[Document]:
-    """Load PDF files and return their text chunks."""
-    return split_documents(load_documents())
+def ingest_documents() -> Iterator[Document]:
+    """Yield document chunks, retaining at most one page before batching."""
+    for document in load_documents():
+        yield from split_documents([document])

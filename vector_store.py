@@ -3,9 +3,11 @@
 import json
 import os
 import re
+import shutil
 import uuid
+from collections.abc import Iterable
 from dataclasses import dataclass
-from collections.abc import Sequence
+from itertools import islice
 from pathlib import Path
 
 import faiss
@@ -21,6 +23,8 @@ from config import (
     RETRIEVER_K,
     require_nvidia_api_key,
 )
+
+EMBEDDING_BATCH_SIZE = 32
 
 
 @dataclass
@@ -66,49 +70,29 @@ def _create_embeddings() -> NVIDIAEmbeddings:
     )
 
 
-def _save_vector_store(
-    index: faiss.Index,
-    index_to_document_id: dict[int, str],
-    documents: dict[str, Document],
+def _write_manifest(
+    generation_directory: Path,
+    mapping_spool: Path,
+    documents_spool: Path,
 ) -> None:
-    """Persist FAISS data and JSON documents, then atomically activate them."""
-    index_directory = Path(FAISS_INDEX_DIR)
-    generations_directory = index_directory / "generations"
-    generations_directory.mkdir(parents=True, exist_ok=True)
-    generation = uuid.uuid4().hex
-    generation_directory = generations_directory / generation
-    generation_directory.mkdir()
+    """Assemble the existing JSON manifest format from streamed record spools."""
+    manifest_path = generation_directory / "documents.json"
+    with manifest_path.open("w", encoding="utf-8") as manifest:
+        manifest.write('{"version":1,"embedding_model":')
+        json.dump(EMBEDDING_MODEL, manifest, ensure_ascii=False)
+        manifest.write(',"index_to_document_id":{')
+        with mapping_spool.open("r", encoding="utf-8") as mapping:
+            shutil.copyfileobj(mapping, manifest)
+        manifest.write('},"documents":{')
+        with documents_spool.open("r", encoding="utf-8") as documents:
+            shutil.copyfileobj(documents, manifest)
+        manifest.write("}}")
+        manifest.flush()
+        os.fsync(manifest.fileno())
 
-    try:
-        faiss.write_index(index, str(generation_directory / "index.faiss"))
-        with (generation_directory / "documents.json").open(
-            "w", encoding="utf-8"
-        ) as file:
-            json.dump(
-                {
-                    "version": 1,
-                    "embedding_model": EMBEDDING_MODEL,
-                    "index_to_document_id": {
-                        str(index_id): document_id
-                        for index_id, document_id in index_to_document_id.items()
-                    },
-                    "documents": {
-                        document_id: {
-                            "page_content": document.page_content,
-                            "metadata": document.metadata,
-                        }
-                        for document_id, document in documents.items()
-                    },
-                },
-                file,
-                ensure_ascii=False,
-                allow_nan=False,
-            )
-            file.flush()
-            os.fsync(file.fileno())
-    except (OSError, TypeError, ValueError, RuntimeError) as error:
-        raise ValueError(f"Could not persist the vector store: {error}") from error
 
+def _activate_generation(index_directory: Path, generation: str) -> None:
+    """Atomically activate a complete, already-persisted generation."""
     temporary_pointer = index_directory / f".current-{generation}.tmp"
     with temporary_pointer.open("w", encoding="utf-8") as file:
         json.dump({"generation": generation}, file)
@@ -117,37 +101,83 @@ def _save_vector_store(
     os.replace(temporary_pointer, index_directory / "current.json")
 
 
-def create_vector_store(documents: Sequence[Document]) -> LocalVectorStore:
-    """Embed document chunks, persist the index, and return it."""
-    if not documents:
+def create_vector_store(documents: Iterable[Document]) -> int:
+    """Embed and persist documents in bounded batches; return the chunk count."""
+    document_iterator = iter(documents)
+    first_batch = list(islice(document_iterator, EMBEDDING_BATCH_SIZE))
+    if not first_batch:
         raise ValueError("At least one document is required to build the vector store.")
 
-    source_documents = list(documents)
-    embeddings = _create_embeddings()
-    vectors = np.asarray(
-        embeddings.embed_documents(
-            [document.page_content for document in source_documents]
-        ),
-        dtype="float32",
-    )
-    if vectors.ndim != 2 or vectors.shape[0] != len(source_documents):
-        raise ValueError("The embedding service returned an invalid vector array.")
-    if vectors.shape[1] == 0 or not np.isfinite(vectors).all():
-        raise ValueError("The embedding service returned invalid vectors.")
+    index_directory = Path(FAISS_INDEX_DIR)
+    generations_directory = index_directory / "generations"
+    generations_directory.mkdir(parents=True, exist_ok=True)
+    generation = uuid.uuid4().hex
+    generation_directory = generations_directory / generation
+    generation_directory.mkdir()
+    mapping_spool = generation_directory / "index_to_document_id.json.part"
+    documents_spool = generation_directory / "documents.json.part"
 
-    index = faiss.IndexFlatL2(vectors.shape[1])
-    index.add(vectors)
-    index_to_document_id = {
-        index_id: uuid.uuid4().hex for index_id in range(len(source_documents))
-    }
-    documents_by_id = {
-        document_id: document
-        for document_id, document in zip(
-            index_to_document_id.values(), source_documents, strict=True
-        )
-    }
-    _save_vector_store(index, index_to_document_id, documents_by_id)
-    return LocalVectorStore(index, source_documents, embeddings)
+    try:
+        embeddings = _create_embeddings()
+        index = None
+        document_count = 0
+        with (
+            mapping_spool.open("w", encoding="utf-8") as mapping_file,
+            documents_spool.open("w", encoding="utf-8") as documents_file,
+        ):
+            batch = first_batch
+            del first_batch
+            while batch:
+                texts = [document.page_content for document in batch]
+                vectors = np.asarray(embeddings.embed_documents(texts), dtype="float32")
+                if vectors.ndim != 2 or vectors.shape[0] != len(batch):
+                    raise ValueError(
+                        "The embedding service returned an invalid vector array."
+                    )
+                if vectors.shape[1] == 0 or not np.isfinite(vectors).all():
+                    raise ValueError(
+                        "The embedding service returned invalid vectors."
+                    )
+                if index is None:
+                    index = faiss.IndexFlatL2(vectors.shape[1])
+                elif vectors.shape[1] != index.d:
+                    raise ValueError(
+                        "The embedding service returned inconsistent vector dimensions."
+                    )
+
+                index.add(vectors)
+                for document, text in zip(batch, texts, strict=True):
+                    document_id = uuid.uuid4().hex
+                    if document_count:
+                        mapping_file.write(",")
+                        documents_file.write(",")
+                    json.dump(str(document_count), mapping_file)
+                    mapping_file.write(":")
+                    json.dump(document_id, mapping_file)
+                    json.dump(document_id, documents_file)
+                    documents_file.write(":")
+                    json.dump(
+                        {"page_content": text, "metadata": document.metadata},
+                        documents_file,
+                        ensure_ascii=False,
+                        allow_nan=False,
+                    )
+                    document_count += 1
+
+                del vectors, texts, batch
+                batch = list(islice(document_iterator, EMBEDDING_BATCH_SIZE))
+
+        if index is None:
+            raise ValueError("At least one document is required to build the vector store.")
+        faiss.write_index(index, str(generation_directory / "index.faiss"))
+        _write_manifest(generation_directory, mapping_spool, documents_spool)
+        mapping_spool.unlink()
+        documents_spool.unlink()
+        _activate_generation(index_directory, generation)
+        return document_count
+    except Exception:
+        shutil.rmtree(generation_directory, ignore_errors=True)
+        raise
 
 
 def _read_generation() -> tuple[Path, dict]:

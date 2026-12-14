@@ -67,10 +67,9 @@ with st.sidebar:
     if st.button("Build Vector Store"):
         try:
             with st.spinner("Loading and processing documents..."):
-                chunks = ingest_documents()
-                create_vector_store(chunks)
+                chunk_count = create_vector_store(ingest_documents())
             get_rag_chain.clear()
-            st.success(f"Vector store created with {len(chunks)} chunks.")
+            st.success(f"Vector store created with {chunk_count} chunks.")
         except Exception:
             LOGGER.error("Vector store build failed.")
             st.error(

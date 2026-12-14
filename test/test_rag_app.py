@@ -35,7 +35,7 @@ class IngestionTests(unittest.TestCase):
                 patch.object(ingestion, "DOCUMENTS_DIR", Path(temporary_directory)),
                 patch.object(ingestion, "DOCUMENTS_FILES", ("howto-enum.pdf",)),
             ):
-                chunks = ingestion.ingest_documents()
+                chunks = list(ingestion.ingest_documents())
 
         self.assertTrue(chunks)
         self.assertTrue(all(chunk.page_content.strip() for chunk in chunks))
@@ -50,7 +50,7 @@ class IngestionTests(unittest.TestCase):
                 with self.assertRaisesRegex(
                     FileNotFoundError, "directory does not exist"
                 ):
-                    ingestion.load_documents()
+                    list(ingestion.load_documents())
 
     def test_only_configured_documents_are_loaded(self):
         import ingestion
@@ -63,7 +63,7 @@ class IngestionTests(unittest.TestCase):
                 patch.object(ingestion, "DOCUMENTS_DIR", Path(temporary_directory)),
                 patch.object(ingestion, "DOCUMENTS_FILES", ("howto-enum.pdf",)),
             ):
-                documents = ingestion.load_documents()
+                documents = list(ingestion.load_documents())
 
         self.assertTrue(documents)
         self.assertEqual(
@@ -80,7 +80,7 @@ class IngestionTests(unittest.TestCase):
                 patch.object(ingestion, "DOCUMENTS_FILES", ("missing.pdf",)),
             ):
                 with self.assertRaisesRegex(FileNotFoundError, "missing.pdf"):
-                    ingestion.load_documents()
+                    list(ingestion.load_documents())
 
 
 class ConfigurationTests(unittest.TestCase):
@@ -133,6 +133,101 @@ class VectorStoreTests(unittest.TestCase):
 
         self.assertTrue(matches)
         self.assertEqual(matches[0].metadata["source"], "python")
+
+    def test_embeddings_are_requested_in_bounded_batches(self):
+        import vector_store
+
+        class RecordingEmbeddings(DeterministicEmbeddings):
+            def __init__(self):
+                self.batch_sizes = []
+
+            def embed_documents(self, texts):
+                self.batch_sizes.append(len(texts))
+                return super().embed_documents(texts)
+
+        documents = [
+            Document(
+                page_content=("list document 3" if index == 3 else f"Python document {index}"),
+                metadata={"id": index},
+            )
+            for index in range(5)
+        ]
+        embeddings = RecordingEmbeddings()
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            with (
+                patch.object(vector_store, "FAISS_INDEX_DIR", Path(temporary_directory)),
+                patch.object(vector_store, "EMBEDDING_BATCH_SIZE", 2),
+                patch.object(vector_store, "_create_embeddings", return_value=embeddings),
+            ):
+                chunk_count = vector_store.create_vector_store(iter(documents))
+                loaded_store = vector_store.load_vector_store()
+                matches = loaded_store.similarity_search("list", k=1)
+
+        self.assertEqual(chunk_count, 5)
+        self.assertEqual(embeddings.batch_sizes, [2, 2, 1])
+        self.assertTrue(all(size <= 2 for size in embeddings.batch_sizes))
+        self.assertEqual(matches[0].metadata["id"], 3)
+
+    def test_failed_incremental_build_keeps_previous_generation_active(self):
+        import vector_store
+
+        class FailingEmbeddings(DeterministicEmbeddings):
+            def __init__(self):
+                self.calls = 0
+
+            def embed_documents(self, texts):
+                self.calls += 1
+                if self.calls == 2:
+                    raise RuntimeError("simulated embedding failure")
+                return super().embed_documents(texts)
+
+        old_document = Document(
+            page_content="Python stable previous index",
+            metadata={"source": "previous.pdf"},
+        )
+        new_documents = [
+            Document(
+                page_content=f"Python replacement document {index}",
+                metadata={"source": "replacement.pdf"},
+            )
+            for index in range(3)
+        ]
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            index_directory = Path(temporary_directory)
+            with (
+                patch.object(vector_store, "FAISS_INDEX_DIR", index_directory),
+                patch.object(
+                    vector_store,
+                    "_create_embeddings",
+                    return_value=DeterministicEmbeddings(),
+                ),
+            ):
+                vector_store.create_vector_store([old_document])
+                pointer_before = (index_directory / "current.json").read_bytes()
+
+            with (
+                patch.object(vector_store, "FAISS_INDEX_DIR", index_directory),
+                patch.object(vector_store, "EMBEDDING_BATCH_SIZE", 1),
+                patch.object(
+                    vector_store,
+                    "_create_embeddings",
+                    return_value=FailingEmbeddings(),
+                ),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "simulated embedding failure"):
+                    vector_store.create_vector_store(iter(new_documents))
+
+                self.assertEqual(
+                    (index_directory / "current.json").read_bytes(), pointer_before
+                )
+                loaded_store = vector_store.load_vector_store()
+                matches = loaded_store.similarity_search("stable previous", k=1)
+                generation_dirs = list(
+                    (index_directory / "generations").iterdir()
+                )
+
+        self.assertEqual(len(generation_dirs), 1)
+        self.assertEqual(matches[0].metadata["source"], "previous.pdf")
 
     def test_missing_vector_store_fails_clearly(self):
         import vector_store
@@ -319,7 +414,7 @@ class StreamlitAppTests(unittest.TestCase):
 
         with (
             patch("ingestion.ingest_documents", return_value=[Document("Python")]),
-            patch("vector_store.create_vector_store") as create_store,
+            patch("vector_store.create_vector_store", return_value=1) as create_store,
             patch("rag_chain.create_rag_chain", return_value=fake_chain),
         ):
             app = AppTest.from_file(str(Path(__file__).parents[1] / "main.py"))
