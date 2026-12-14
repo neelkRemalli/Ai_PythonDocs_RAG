@@ -1,62 +1,83 @@
 # Python Documentation RAG
 
-A Streamlit application that answers Python questions using local Python documentation PDFs, FAISS retrieval, and NVIDIA hosted embedding and chat models.
+Ask questions about Python using a searchable collection of Python documentation. This Streamlit app turns PDF files into a FAISS vector index, retrieves relevant passages for each question, and uses NVIDIA models to compose a grounded answer with source filenames.
+
+## Features
+
+- Ingests PDF documentation from a local directory.
+- Splits documents into overlapping text chunks and indexes them with FAISS.
+- Retrieves relevant passages and answers questions with NVIDIA hosted models.
+- Includes source filenames in factual answers and reports when the supplied references do not contain enough information.
+- Keeps chat history in the current Streamlit session.
+- Supports an optional shared password gate and per-session question limits.
+- Stores indexes as versioned generations so a completed build can be activated atomically.
 
 ## Requirements
 
 - Python 3.12 or later
 - [uv](https://docs.astral.sh/uv/)
-- An NVIDIA API key with access to the configured embedding and chat models
+- An [NVIDIA API key](https://build.nvidia.com/) with access to the configured embedding and chat models
 
-## Local setup
+## Quick start
 
 ```bash
-uv sync
+git clone https://github.com/neelkRemalli/Ai_PythonDocs_RAG.git
+cd Ai_PythonDocs_RAG
+uv sync --locked
 cp .env.example .env
 ```
 
-Set `NVIDIA_API_KEY` in `.env`. Put PDF documents in `docs-pdf/`, or set `DOCUMENTS_DIR` to another directory. Start the app with:
+Add your `NVIDIA_API_KEY` to `.env`, then start the app:
 
 ```bash
 uv run streamlit run main.py
 ```
 
-Use **Build Vector Store** before asking questions. The index is written under `faiss_index/` by default. Its FAISS vectors and JSON document records are stored in versioned generations, and a small pointer activates each completed build. Rebuild the index after changing the embedding model. Old generations are retained so an active request cannot lose the files it is loading; remove unused generations during a maintenance window to reclaim disk space.
+Open the local URL printed by Streamlit. Select **Build Vector Store** in the sidebar before asking your first question. The repository includes a Python documentation PDF corpus in `docs-pdf/`; you can point the app at another directory with `DOCUMENTS_DIR`.
+
+## How it works
+
+1. The app loads PDF files from `DOCUMENTS_DIR` and splits their text into chunks.
+2. NVIDIA embeddings are generated and saved in a FAISS index under `FAISS_INDEX_DIR`.
+3. For each question, the retriever finds the most relevant chunks.
+4. The chat model answers using the retrieved context and cites its source filenames.
+
+Build the index again after changing the source PDFs or embedding model. The index is local application data; back it up if you need to preserve it.
 
 ## Configuration
 
-| Setting | Default | Purpose |
+Copy `.env.example` to `.env` for local development. Environment variables set by the host take precedence over `.env` values. Relative directory paths resolve from the project directory.
+
+| Variable | Default | Description |
 | --- | --- | --- |
-| `NVIDIA_API_KEY` | unset | Required for indexing and answering questions. |
+| `NVIDIA_API_KEY` | — | Required for indexing and answering questions. |
 | `CHAT_MODEL` | `nvidia/nemotron-3.5-lightning-30b-a3b` | NVIDIA chat model. |
-| `EMBEDDING_MODEL` | `nvidia/nemotron-3.5-embed-1b` | NVIDIA embedding model. Changing it requires rebuilding the index. |
-| `DOCUMENTS_DIR` | `docs-pdf/` | Directory containing PDF files. Relative paths resolve from the project directory. |
-| `FAISS_INDEX_DIR` | `faiss_index/` | Directory for versioned vector indexes. Relative paths resolve from the project directory. |
-| `CHUNK_SIZE` | `1000` | Maximum target chunk length in characters. |
-| `CHUNK_OVERLAP` | `200` | Overlap between text chunks. |
-| `RETRIEVER_K` | `3` | Number of document chunks retrieved per question. |
+| `EMBEDDING_MODEL` | `nvidia/nemotron-3.5-embed-1b` | NVIDIA embedding model. Rebuild the index when this changes. |
+| `DOCUMENTS_DIR` | `docs-pdf` | Directory containing PDF files. |
+| `FAISS_INDEX_DIR` | `faiss_index` | Directory for the generated vector index. |
+| `CHUNK_SIZE` | `1000` | Target maximum chunk size in characters. |
+| `CHUNK_OVERLAP` | `200` | Number of overlapping characters between chunks. |
+| `RETRIEVER_K` | `3` | Number of chunks retrieved for each question. |
 | `MAX_QUESTION_LENGTH` | `2000` | Maximum question length in characters. |
-| `MAX_QUESTIONS_PER_MINUTE` | `20` | Per-session request limit. Use an edge proxy for a global limit. |
+| `MAX_QUESTIONS_PER_MINUTE` | `20` | Per-session question limit. |
 | `APP_ENV` | `development` | Set to `production` to require a password. |
-| `APP_PASSWORD` | unset | Shared app password; required in production and must be at least 12 characters. |
+| `APP_PASSWORD` | — | Shared password; required in production and must be at least 12 characters. |
 
-Never commit `.env` or put API keys in source control. Production deployments should inject secrets through their secret manager. Protect the index directory from untrusted writes; although document metadata is now JSON rather than a Python pickle, FAISS index files should still be treated as trusted application data.
+Keep `.env` and API credentials out of source control. In production, configure secrets through the hosting provider.
 
-## Deploy on Render
+## Deploy to Render
 
-### Repository preparation
+Create a **Web Service** from this repository in the Render dashboard and select the **Python** runtime. Use a paid instance plan because persistent disks are not available on free instances. Keep the service to one instance while its disk is attached.
 
-The repository pins Python to 3.12 in `.python-version`; `pyproject.toml` and `uv.lock` require Python 3.12 or later. No Render manifest is needed for this service, so configure it in the Render dashboard:
+Configure the service with:
 
-- Create a **Web Service** from this repository and select the **Python** runtime.
-- Choose a paid instance plan; Render persistent disks are not available on free instances. Keep the service to one instance while the disk is attached.
-- Set the build command to `pip install uv && uv sync --locked`.
-- Set the start command to `uv run streamlit run main.py --server.address 0.0.0.0 --server.port $PORT`.
-- Add a persistent disk mounted at `/var/data`.
+| Setting | Value |
+| --- | --- |
+| Build command | `pip install uv && uv sync --locked` |
+| Start command | `uv run streamlit run main.py --server.address 0.0.0.0 --server.port $PORT` |
+| Persistent disk mount path | `/var/data` |
 
-### Render dashboard configuration
-
-Add these environment variables under the service's **Environment** settings. Set secret values in the dashboard; do not put them in the repository.
+Add these environment variables in the Render dashboard:
 
 | Variable | Value |
 | --- | --- |
@@ -65,24 +86,26 @@ Add these environment variables under the service's **Environment** settings. Se
 | `NVIDIA_API_KEY` | Your NVIDIA API key |
 | `FAISS_INDEX_DIR` | `/var/data/faiss_index` |
 
-The PDF corpus in `docs-pdf/` is included in the repository checkout. The persistent disk protects the generated index under `/var/data` across deploys; the service's default `DOCUMENTS_DIR` therefore needs no dashboard override.
+After deployment, open the service URL, sign in, and select **Build Vector Store** once. Wait until the persistent disk is mounted before building. The bundled PDFs are available from the deployed repository checkout; the generated index is stored on the disk and persists across deploys. Rebuild the index after changing the PDFs or embedding model.
 
-After deploy, open the service URL. Sign in with `APP_PASSWORD`, then use **Build Vector Store** once. This embeds the PDFs and writes a versioned FAISS generation and activation pointer under `/var/data/faiss_index`. The dashboard must show the disk mounted before building the index. Ask a question whose answer appears in your PDFs to verify retrieval and the NVIDIA chat integration. Rebuild after changing the embedding model or source PDFs.
+The password gate is a shared team password, not individual identity management. The question limit applies per Streamlit session. For public or multi-user deployments, put the service behind an identity-aware proxy and apply network-level rate limits. Treat the FAISS index directory as trusted application data and back up the source PDFs and index.
 
-The password gate is a shared single-user/team gate, not identity management. The in-app question limit is per Streamlit session and does not protect against multiple sessions; use an identity-aware proxy and network-level limits for broader access. The app logs generic operation failures and displays generic errors, avoiding provider exception details that could contain sensitive request data. Back up the source PDFs and index. Keep prior index generations until no running process needs them, then prune them during maintenance.
+## Development
 
-## Tests
-
-Run the routine, offline suite without an NVIDIA API call:
+Run the offline test suite:
 
 ```bash
 uv run python -m unittest discover -s test -v
 ```
 
-Run the separate live NVIDIA integration test when network access and `NVIDIA_API_KEY` are available:
+Run the NVIDIA integration test when network access and `NVIDIA_API_KEY` are available:
 
 ```bash
 uv run python -m unittest test_integration -v
 ```
 
-The integration test skips when the key is not configured. Provider, model, quota, or network errors fail the test so service issues remain visible.
+The integration test skips when no API key is configured. Provider, model, quota, or network errors are reported as failures.
+
+## License
+
+No license is currently specified. Contact the repository owner before reusing or redistributing this project.
