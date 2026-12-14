@@ -72,7 +72,7 @@ with st.sidebar:
             get_rag_chain.clear()
             st.success(f"Vector store created with {len(chunks)} chunks.")
         except Exception:
-            LOGGER.exception("Vector store build failed")
+            LOGGER.error("Vector store build failed.")
             st.error(
                 "Could not build the knowledge base. Check the PDF files, "
                 "NVIDIA configuration, and server logs."
@@ -143,5 +143,5 @@ if question:
     except QuestionValidationError as error:
         st.warning(str(error))
     except Exception:
-        LOGGER.exception("Question answering failed")
+        LOGGER.error("Question answering failed.")
         st.error("The question could not be answered. Check server logs and try again.")

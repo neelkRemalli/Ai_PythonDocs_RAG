@@ -42,11 +42,34 @@ Use **Build Vector Store** before asking questions. The index is written under `
 
 Never commit `.env` or put API keys in source control. Production deployments should inject secrets through their secret manager. Protect the index directory from untrusted writes; although document metadata is now JSON rather than a Python pickle, FAISS index files should still be treated as trusted application data.
 
-## Production deployment
+## Deploy on Render
 
-Set `APP_ENV=production` and a strong `APP_PASSWORD`, persist both the document and index directories, and expose the app only over HTTPS. The password gate is a shared single-user/team gate, not identity management. For multiple users or public access, put the app behind an identity-aware reverse proxy and apply network-level rate limits. The in-app question limit is per Streamlit session and does not protect against multiple sessions.
+### Repository preparation
 
-Configure logging collection for the Streamlit process. Application logs contain exception details for operators; the UI displays generic provider and indexing errors. Back up the index and source PDFs. Keep prior index generations until no running process needs them, then prune them during maintenance.
+The repository pins Python to 3.12 in `.python-version`; `pyproject.toml` and `uv.lock` require Python 3.12 or later. No Render manifest is needed for this service, so configure it in the Render dashboard:
+
+- Create a **Web Service** from this repository and select the **Python** runtime.
+- Choose a paid instance plan; Render persistent disks are not available on free instances. Keep the service to one instance while the disk is attached.
+- Set the build command to `pip install uv && uv sync --locked`.
+- Set the start command to `uv run streamlit run main.py --server.address 0.0.0.0 --server.port $PORT`.
+- Add a persistent disk mounted at `/var/data`.
+
+### Render dashboard configuration
+
+Add these environment variables under the service's **Environment** settings. Set secret values in the dashboard; do not put them in the repository.
+
+| Variable | Value |
+| --- | --- |
+| `APP_ENV` | `production` |
+| `APP_PASSWORD` | A strong password of at least 12 characters |
+| `NVIDIA_API_KEY` | Your NVIDIA API key |
+| `FAISS_INDEX_DIR` | `/var/data/faiss_index` |
+
+The PDF corpus in `docs-pdf/` is included in the repository checkout. The persistent disk protects the generated index under `/var/data` across deploys; the service's default `DOCUMENTS_DIR` therefore needs no dashboard override.
+
+After deploy, open the service URL. Sign in with `APP_PASSWORD`, then use **Build Vector Store** once. This embeds the PDFs and writes a versioned FAISS generation and activation pointer under `/var/data/faiss_index`. The dashboard must show the disk mounted before building the index. Ask a question whose answer appears in your PDFs to verify retrieval and the NVIDIA chat integration. Rebuild after changing the embedding model or source PDFs.
+
+The password gate is a shared single-user/team gate, not identity management. The in-app question limit is per Streamlit session and does not protect against multiple sessions; use an identity-aware proxy and network-level limits for broader access. The app logs generic operation failures and displays generic errors, avoiding provider exception details that could contain sensitive request data. Back up the source PDFs and index. Keep prior index generations until no running process needs them, then prune them during maintenance.
 
 ## Tests
 
