@@ -32,6 +32,15 @@ def _integer_setting(name: str, default: int) -> int:
 # Use the documentation PDFs shipped with the workspace by default.
 DOCUMENTS_DIR = _configured_path("DOCUMENTS_DIR", BASE_DIR / "docs-pdf")
 FAISS_INDEX_DIR = _configured_path("FAISS_INDEX_DIR", BASE_DIR / "faiss_index")
+DOCUMENTS_FILES = tuple(
+    filename.strip()
+    for filename in os.getenv(
+        "DOCUMENTS_FILES",
+        "tutorial.pdf,faq.pdf,installing.pdf,howto-argparse.pdf,howto-enum.pdf,"
+        "howto-regex.pdf,howto-logging.pdf,howto-sockets.pdf,howto-functional.pdf",
+    ).split(",")
+    if filename.strip()
+)
 
 NVIDIA_API_KEY = os.getenv("NVIDIA_API_KEY")
 APP_ENV = os.getenv("APP_ENV", "development").strip().lower()

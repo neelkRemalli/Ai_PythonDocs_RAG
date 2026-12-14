@@ -31,7 +31,10 @@ class IngestionTests(unittest.TestCase):
         source_pdf = Path(__file__).parents[1] / "docs-pdf" / "howto-enum.pdf"
         with tempfile.TemporaryDirectory() as temporary_directory:
             copy2(source_pdf, temporary_directory)
-            with patch.object(ingestion, "DOCUMENTS_DIR", Path(temporary_directory)):
+            with (
+                patch.object(ingestion, "DOCUMENTS_DIR", Path(temporary_directory)),
+                patch.object(ingestion, "DOCUMENTS_FILES", ("howto-enum.pdf",)),
+            ):
                 chunks = ingestion.ingest_documents()
 
         self.assertTrue(chunks)
@@ -47,6 +50,36 @@ class IngestionTests(unittest.TestCase):
                 with self.assertRaisesRegex(
                     FileNotFoundError, "directory does not exist"
                 ):
+                    ingestion.load_documents()
+
+    def test_only_configured_documents_are_loaded(self):
+        import ingestion
+
+        source_directory = Path(__file__).parents[1] / "docs-pdf"
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            copy2(source_directory / "howto-enum.pdf", temporary_directory)
+            copy2(source_directory / "howto-sockets.pdf", temporary_directory)
+            with (
+                patch.object(ingestion, "DOCUMENTS_DIR", Path(temporary_directory)),
+                patch.object(ingestion, "DOCUMENTS_FILES", ("howto-enum.pdf",)),
+            ):
+                documents = ingestion.load_documents()
+
+        self.assertTrue(documents)
+        self.assertEqual(
+            {document.metadata["source"] for document in documents},
+            {"howto-enum.pdf"},
+        )
+
+    def test_missing_configured_document_fails_clearly(self):
+        import ingestion
+
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            with (
+                patch.object(ingestion, "DOCUMENTS_DIR", Path(temporary_directory)),
+                patch.object(ingestion, "DOCUMENTS_FILES", ("missing.pdf",)),
+            ):
+                with self.assertRaisesRegex(FileNotFoundError, "missing.pdf"):
                     ingestion.load_documents()
 
 

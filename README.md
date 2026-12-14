@@ -2,6 +2,8 @@
 
 Ask questions about Python using a searchable collection of Python documentation. This Streamlit app turns PDF files into a FAISS vector index, retrieves relevant passages for each question, and uses NVIDIA models to compose a grounded answer with source filenames.
 
+**Live app:** [Python Documentation RAG](https://ai-pythondocs-rag.onrender.com/)
+
 ## Features
 
 - Ingests PDF documentation from a local directory.
@@ -33,7 +35,7 @@ Add your `NVIDIA_API_KEY` to `.env`, then start the app:
 uv run streamlit run main.py
 ```
 
-Open the local URL printed by Streamlit. Select **Build Vector Store** in the sidebar before asking your first question. The repository includes a Python documentation PDF corpus in `docs-pdf/`; you can point the app at another directory with `DOCUMENTS_DIR`.
+Open the local URL printed by Streamlit. Select **Build Vector Store** in the sidebar before asking your first question. The repository includes a Python documentation PDF corpus in `docs-pdf/`. By default, the app indexes a compact representative subset; set `DOCUMENTS_FILES` to choose another comma-separated list of PDF filenames.
 
 ## How it works
 
@@ -54,6 +56,7 @@ Copy `.env.example` to `.env` for local development. Environment variables set b
 | `CHAT_MODEL` | `nvidia/nemotron-3.5-lightning-30b-a3b` | NVIDIA chat model. |
 | `EMBEDDING_MODEL` | `nvidia/nemotron-3.5-embed-1b` | NVIDIA embedding model. Rebuild the index when this changes. |
 | `DOCUMENTS_DIR` | `docs-pdf` | Directory containing PDF files. |
+| `DOCUMENTS_FILES` | `tutorial.pdf,faq.pdf,installing.pdf,howto-argparse.pdf,howto-enum.pdf,howto-regex.pdf,howto-logging.pdf,howto-sockets.pdf,howto-functional.pdf` | Comma-separated PDF filenames to index. All configured files must exist in `DOCUMENTS_DIR`. |
 | `FAISS_INDEX_DIR` | `faiss_index` | Directory for the generated vector index. |
 | `CHUNK_SIZE` | `1000` | Target maximum chunk size in characters. |
 | `CHUNK_OVERLAP` | `200` | Number of overlapping characters between chunks. |
